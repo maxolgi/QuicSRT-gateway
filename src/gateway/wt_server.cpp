@@ -604,6 +604,9 @@ bool WtServer::Bind(const std::string& host, std::uint16_t port)
     // QUIC handshake budget (lsquic's default is
     // also 10 s, made config-driven).
     settings.es_handshake_to = static_cast<unsigned long>(limits_.handshake_timeout_s) * 1000000UL;
+    // Latency spin bit off: left on, anyone on the path can time each
+    // session's RTT from the wire (RFC 9000 s.17.4).
+    settings.es_spin = 0;
     // No-op-CC approximation: SRT owns all congestion control and
     // reliability. lsquic has NO pluggable no-op controller - es_cc_algo
     // offers only Cubic / BBRv1 / Adaptive (lsquic.h:750-758) - so this
