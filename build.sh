@@ -6,18 +6,13 @@ usage() {
 Usage: ./build.sh <command>
 
 Commands:
-    setup      One-time: submodule init (recursive), player dist fetch, BoringSSL fetch+build, CMake configure (release)
+    setup      One-time: submodule init (recursive), player dist fetch, BoringSSL build, CMake configure (release)
     lib        Build the tree (libquicsrt + srt fork + lsquic)
     gateway    Build the QuicSRT-gateway binary
     test       Run tests via ctest (release)
     web-dist   Fetch the player dist (pinned WEB_DIST_TAG; WEB_DIST_TAG=latest tracks the newest release) into web/dist, then re-run cmake configure
 EOF
 }
-
-# Same pin libquicsrt builds with (its build.sh): 0.20261105.0, whose default
-# key exchange is the ML-KEM hybrid. lsquic's CI still pins 0.20250807.0;
-# this repo tracks libquicsrt.
-BORINGSSL_COMMIT=3dc4b63808921e914a3fb1fa61869abc3938781b
 
 # The player (web/dist) is EMBEDDED into the binary at compile time.
 # The dist is never built here: it is fetched from a QuicSRT-wasm
@@ -63,19 +58,12 @@ fetch_web_dist() {
     echo "build.sh: player dist ${tag} -> web/dist (embedded at compile time)"
 }
 
-# BoringSSL is fetched (not a submodule, gitignored by libquicsrt) into the
-# libquicsrt checkout and built out-of-source; idempotent: no-op clone when
-# the pin matches, fetch+checkout otherwise, incremental rebuild when
-# already built.
+# deps/boringssl is a submodule of libquicsrt, so the update above checks
+# the pinned source out; this only configures and builds it out-of-source.
+# Incremental: a second setup is a no-op when nothing changed. The gateway's
+# configure fatals without the built archives.
 setup_boringssl() {
     local bssl=deps/libquicsrt/deps/boringssl
-    if [ ! -d "$bssl/.git" ]; then
-        git clone https://github.com/google/boringssl.git "$bssl"
-    fi
-    if [ "$(git -C "$bssl" rev-parse HEAD)" != "$BORINGSSL_COMMIT" ]; then
-        git -C "$bssl" fetch origin
-        git -C "$bssl" checkout -f "$BORINGSSL_COMMIT"
-    fi
     cmake -S "$bssl" -B "$bssl/build" \
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
     cmake --build "$bssl/build" -j "$(nproc)"
@@ -83,8 +71,8 @@ setup_boringssl() {
 
 case "${1:-}" in
     setup)
-        # libquicsrt declares the srt fork and lsquic submodules; lsquic in
-        # turn declares ls-qpack/ls-hpack, so --recursive.
+        # libquicsrt declares the srt fork, lsquic and BoringSSL submodules;
+        # lsquic in turn declares ls-qpack/ls-hpack, so --recursive.
         git submodule update --init --recursive
         fetch_web_dist
         setup_boringssl

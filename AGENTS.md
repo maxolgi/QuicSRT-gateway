@@ -9,7 +9,7 @@ targets. Companion repos (siblings under the QuicSRT-cpp workspace root):
 
 ## Build
 
-    ./build.sh setup     # one-time: submodules --recursive, player dist fetch, BoringSSL fetch+build, cmake configure
+    ./build.sh setup     # one-time: submodules --recursive, player dist fetch, BoringSSL build, cmake configure
     ./build.sh lib       # build the tree (libquicsrt + srt fork + lsquic)
     ./build.sh gateway   # build only the QuicSRT-gateway binary
     ./build.sh test      # ctest --preset release --parallel
