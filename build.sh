@@ -14,9 +14,10 @@ Commands:
 EOF
 }
 
-# Pinned per lsquic's README.md and appveyor-linux.yml (tag 0.20250807.0 is
-# the revision lsquic CI builds against). Same pin libquicsrt builds with.
-BORINGSSL_COMMIT=e20e8486554098772673b55ea76bb003d0b330e5
+# Same pin libquicsrt builds with (its build.sh): 0.20261105.0, whose default
+# key exchange is the ML-KEM hybrid. lsquic's CI still pins 0.20250807.0;
+# this repo tracks libquicsrt.
+BORINGSSL_COMMIT=3dc4b63808921e914a3fb1fa61869abc3938781b
 
 # The player (web/dist) is EMBEDDED into the binary at compile time.
 # The dist is never built here: it is fetched from a QuicSRT-wasm
