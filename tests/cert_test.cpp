@@ -1,6 +1,8 @@
 // CertProvider units: self mode (parses back, P-256, ~14-day validity,
 // correct SHA-256, regenerated per instance), mkcert round-trips through
-// PEM files and rejects mismatched pairs, and cert-hash.js byte format.
+// PEM files and rejects mismatched pairs, cert-hash.js byte format, and
+// NewServerSslCtx's key exchange (ML-KEM hybrid from a default client,
+// classical fallback intact).
 // Plain checks (not assert) so Release stays
 // meaningful, following libquicsrt's style.
 
@@ -16,12 +18,15 @@
 #include <iterator>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
+#include <openssl/bio.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/ec_key.h>
 #include <openssl/evp.h>
 #include <openssl/sha2.h>
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
@@ -246,6 +251,102 @@ void TestCertHashJs()
     }
 }
 
+// One in-process TLS 1.3 handshake (memory BIOs, no sockets) between a
+// server built by NewServerSslCtx and a client restricted to client_groups
+// (nullptr = library defaults). Fills in the group each side ended on;
+// false when the handshake did not finish.
+bool HandshakeGroups(SSL_CTX*       server_ctx,
+                     const char*    client_groups,
+                     std::uint16_t* server_group,
+                     std::uint16_t* client_group)
+{
+    bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_client_method()));
+    bssl::UniquePtr<SSL>     server(SSL_new(server_ctx));
+    bssl::UniquePtr<SSL>     client(client_ctx ? SSL_new(client_ctx.get()) : nullptr);
+    if (!client_ctx || !server || !client)
+    {
+        return false;
+    }
+    SSL_CTX_set_verify(client_ctx.get(), SSL_VERIFY_NONE, nullptr);
+    if (client_groups != nullptr && SSL_set1_groups_list(client.get(), client_groups) != 1)
+    {
+        return false;
+    }
+
+    BIO* s_read  = BIO_new(BIO_s_mem());
+    BIO* s_write = BIO_new(BIO_s_mem());
+    BIO* c_read  = BIO_new(BIO_s_mem());
+    BIO* c_write = BIO_new(BIO_s_mem());
+    if (s_read == nullptr || s_write == nullptr || c_read == nullptr || c_write == nullptr)
+    {
+        BIO_free(s_read);
+        BIO_free(s_write);
+        BIO_free(c_read);
+        BIO_free(c_write);
+        return false;
+    }
+    // SSL_set_bio takes ownership: the BIOs live and die with the SSLs, the
+    // raw handles below are only used to pump between them.
+    SSL_set_bio(server.get(), s_read, s_write);
+    SSL_set_bio(client.get(), c_read, c_write);
+    SSL_set_accept_state(server.get());
+    SSL_set_connect_state(client.get());
+
+    auto pump = [](BIO* from, BIO* to)
+    {
+        const int pending = BIO_pending(from);
+        if (pending > 0)
+        {
+            std::vector<char> buf(static_cast<std::size_t>(pending));
+            BIO_read(from, buf.data(), pending);
+            BIO_write(to, buf.data(), pending);
+        }
+    };
+    for (int i = 0; i < 8 && !(SSL_is_init_finished(server.get()) && SSL_is_init_finished(client.get())); ++i)
+    {
+        SSL_do_handshake(client.get());
+        pump(c_write, s_read);
+        SSL_do_handshake(server.get());
+        pump(s_write, c_read);
+    }
+    if (!SSL_is_init_finished(server.get()) || !SSL_is_init_finished(client.get()))
+    {
+        return false;
+    }
+    *server_group = SSL_get_group_id(server.get());
+    *client_group = SSL_get_group_id(client.get());
+    return true;
+}
+
+// The server's listeners take their key exchange from the linked BoringSSL's
+// defaults (no group list is set anywhere in the gateway), so a classical-only
+// default here would ship a classical-only tunnel. Mirrors libquicsrt's
+// tls_groups_test, which guards the same default on the client side.
+void TestServerSslCtxKeyExchange()
+{
+    const quicsrt::gateway::CertProvider provider;
+    SSL_CTX*                             server_ctx = quicsrt::gateway::NewServerSslCtx(provider);
+    Check(server_ctx != nullptr, "ssl_ctx: NewServerSslCtx builds the server context");
+    if (server_ctx == nullptr)
+    {
+        return;
+    }
+
+    std::uint16_t server_group = 0;
+    std::uint16_t client_group = 0;
+    Check(HandshakeGroups(server_ctx, nullptr, &server_group, &client_group),
+          "ssl_ctx: default client handshake completes");
+    Check(server_group == SSL_GROUP_X25519_MLKEM768, "ssl_ctx: default client negotiates X25519MLKEM768");
+    Check(client_group == SSL_GROUP_X25519_MLKEM768, "ssl_ctx: client sees the same group");
+
+    server_group = client_group = 0;
+    Check(HandshakeGroups(server_ctx, "X25519", &server_group, &client_group),
+          "ssl_ctx: classical client handshake completes");
+    Check(server_group == SSL_GROUP_X25519, "ssl_ctx: classical client falls back to X25519");
+
+    SSL_CTX_free(server_ctx);
+}
+
 } // namespace
 
 int main()
@@ -254,6 +355,7 @@ int main()
     TestSelfModeRegenerates();
     TestMkcertRoundTrip();
     TestCertHashJs();
+    TestServerSslCtxKeyExchange();
     if (!g_ok)
     {
         std::fprintf(stderr, "cert_test: FAILURES\n");
